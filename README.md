@@ -16,6 +16,12 @@ A six-quarter strategy game about one cobalt supply route, from mine to factory,
 - Companies that went dark can fight back in every operation.
 - At the end, the year lands on one of six destinations, from The Glass Chain to The Dark Fleet Era. You also see your best and worst quarters, whether each player hit their secret goal, and your personal best to beat.
 
-Pass-and-play works in any browser. Online tables only work when the game is opened as a Claude artifact.
+## Playing online
 
-It is a single `index.html` file that loads three.js from a CDN.
+Choose **Online table**, then **Host a table**, and share the four-letter code. Friends open the same page, choose **Join**, and enter the code. Up to eight people can play, and bots fill any empty seats.
+
+Players' browsers connect to each other directly over WebRTC. The free PeerJS service only introduces them, so no server is needed. The host's browser runs the game, so the host should keep the page open. Very strict office or school networks can block direct connections; if joining fails, try another network.
+
+Pass-and-play works offline in any browser.
+
+It is a single `index.html` file that loads three.js, and PeerJS when you play online, from a CDN.

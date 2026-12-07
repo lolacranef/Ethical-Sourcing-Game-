@@ -662,6 +662,28 @@ function tick(){if(net.mode==='guest')return;clearTimeout(tmr);
  else if(S.ph==='reveal'&&!S.swept&&S.seats[0].who==='bot')tmr=setTimeout(()=>{if(S.ph==='reveal'&&!S.swept){const k=opQ(S.q);S.lastOp=k;k==='sweep'?startSweep():startOp(k);commit()}},S.res.r.length*700+3400)}
 
 /* ---------- online ---------- */
+/* Outside Claude, tables run peer to peer: PeerJS brokers the first handshake, then browsers talk directly. The host's browser keeps the state; guests send moves to it. */
+function p2pRoom(){let lib=null;const load=()=>lib||(lib=new Promise((res,rej)=>{if(window.Peer)return res();const sc=document.createElement('script');sc.src='https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js';sc.onload=()=>res();sc.onerror=()=>{lib=null;rej({code:'could not load the connection library'})};document.head.appendChild(sc)}));
+ return{p2p:true,async join(name){await load();const hostId='chain-of-custody-'+name,isHost=net.mode==='host';
+  const H={t:{},pc:[]},fire=(t,m)=>(H.t[t]||[]).slice().forEach(f=>{try{f(m)}catch(e){console.error(e)}});let peers=[],me=null,hc=null;const conns=new Map();
+  const setPeers=list=>{const old=peers.map(x=>x.peer);peers=list.map(id=>({peer:id,kind:'viewer',sameTab:id===me}));const ch={peers,joined:peers.filter(x=>!old.includes(x.peer)),left:old.filter(id=>!list.includes(id)).map(id=>({peer:id,kind:'viewer'}))};H.pc.slice().forEach(f=>{try{f(ch)}catch(e){console.error(e)}})};
+  const bcast=m=>conns.forEach(c=>{if(c.open)try{c.send(m)}catch(e){}}),roster=()=>{const l=[me].concat([...conns.keys()]);setPeers(l);bcast({t:'peers',l})};
+  const peer=await new Promise((res,rej)=>{const pr=isHost?new window.Peer(hostId):new window.Peer();const to=setTimeout(()=>{try{pr.destroy()}catch(e){}rej({code:'timed out'})},15000);
+   pr.on('open',()=>{clearTimeout(to);res(pr)});pr.on('error',e=>{clearTimeout(to);try{pr.destroy()}catch(x){}rej({code:e.type==='unavailable-id'?'that code is taken, try again':e.type||'error'})})});
+  me=peer.id;
+  if(isHost){peers=[{peer:me,kind:'viewer',sameTab:true}];
+   peer.on('connection',c=>{c.on('open',()=>{conns.set(c.peer,c);roster()});c.on('data',m=>{if(m&&m.t==='act')fire('act',{peer:c.peer,data:m.d,sameTab:false})});const drop=()=>{if(conns.delete(c.peer))roster()};c.on('close',drop);c.on('error',drop)});
+   peer.on('disconnected',()=>{try{peer.reconnect()}catch(e){}})}
+  else{hc=await new Promise((res,rej)=>{const c=peer.connect(hostId,{reliable:true});const to=setTimeout(()=>{try{peer.destroy()}catch(e){}rej({code:'no table with that code'})},12000);
+    c.on('open',()=>{clearTimeout(to);res(c)});peer.on('error',e=>{clearTimeout(to);try{peer.destroy()}catch(x){}rej({code:e.type==='peer-unavailable'?'no table with that code':e.type||'error'})})});
+   hc.on('data',m=>{if(!m)return;if(m.t==='peers')setPeers(m.l);else if(m.t==='state')fire('state',{peer:hostId,data:m.d,sameTab:false})});
+   let lost=0;const gone=()=>{if(lost)return;lost=1;setPeers([]);hostLost()};hc.on('close',gone);hc.on('error',gone)}
+  return{presence:async()=>{},
+   on:(t,f)=>{(H.t[t]=H.t[t]||[]).push(f);return()=>{H.t[t]=(H.t[t]||[]).filter(g=>g!==f)}},
+   onPeers:f=>{H.pc.push(f);if(peers.length){const snap=peers;setTimeout(()=>{if(H.pc.includes(f)&&peers===snap)f({peers,joined:peers,left:[]})},0)}return()=>{H.pc=H.pc.filter(g=>g!==f)}},
+   emit:async(t,d)=>{if(isHost){if(t==='state')bcast({t:'state',d})}else if(hc&&hc.open)hc.send({t,d});else throw{code:'disconnected'}},
+   leave:async()=>{H.t={};H.pc=[];try{peer.destroy()}catch(e){}}}}}}
+function hostLost(){if(net.mode!=='guest')return;ui.err='The connection to the host was lost. Leave and join again, or host a new table.';banner('Connection','The host left the table','Leave to start or join another table',1);render()}
 function onState(m){if(net.mode!=='guest'||m.sameTab)return;const d=m.data;if(!d||typeof d!=='object'||!Array.isArray(d.seats)||d.seats.length!==8||!d.M||!Array.isArray(d.tc)||!Array.isArray(d.evs))return;if(d.host!==m.peer)return;
  const hostHere=S&&S.host&&net.peers.some(p=>p.peer===S.host);if(net.got&&S.host!==m.peer&&hostHere)return;if(net.got&&N(d.ep)<N(S.ep)&&S.host===m.peer)return;
  net.off=Date.now()-N(d.now||Date.now());const js=JSON.stringify(Object.assign({},d,{now:0}));if(js===net.last&&net.got)return;net.last=js;S=d;net.got=1;render()}
@@ -1000,7 +1022,7 @@ function lobby(){const on=net.mode!=='local';let h='<p class="where">A six-quart
  else if(!on){h+=`<label class="fld">Your name<input id="nm" maxlength="14" value="${esc(myName())}" autocomplete="nickname"></label>`;
   if(net.room===null)h+='<p class="note">Online tables need this page open on claude.ai by signed-in members of your organisation with at least Contributor access. Pass and play works everywhere.</p>';
   else if(net.room===undefined)h+='<p class="note">Connecting to the room…</p>';
-  else h+='<div class="onl"><div><h3>Host a table</h3><p class="mute">You get a four-letter code. Players open this same page and join with it.</p><button class="btn" data-a="host">Host a table</button></div><div><h3>Join a table</h3><label class="fld">Table code<input id="code" maxlength="4" autocapitalize="off" autocomplete="off"></label><button class="btn alt" data-a="join">Join</button></div></div>'}
+  else h+=(net.room.p2p?'<p class="note">Online tables connect players’ browsers directly. Share the four-letter code with up to seven friends. Very strict office or school networks can block direct connections; if joining fails, try another network.</p>':'')+'<div class="onl"><div><h3>Host a table</h3><p class="mute">You get a four-letter code. Players open this same page and join with it.</p><button class="btn" data-a="host">Host a table</button></div><div><h3>Join a table</h3><label class="fld">Table code<input id="code" maxlength="4" autocapitalize="off" autocomplete="off"></label><button class="btn alt" data-a="join">Join</button></div></div>'}
  else if(net.mode==='guest'&&!net.got)h+=`<p class="note">Joining table <b>${esc(net.code.toUpperCase())}</b>… If nothing appears, check the code and that the host still has the page open.</p>`;
  else{const hm=net.mode==='host';h+=`<div class="code"><span>Table code</span><b>${esc(net.code.toUpperCase())}</b><span class="mute">${net.peers.length} here</span></div><div class="seats">${S.seats.map((s,i)=>{const w=s.who,me=w===net.me;let b='';if(w==='open')b+=`<button class="ghost" data-a="claim" data-v="${i}">Take seat</button>`;if(me)b+=`<button class="ghost" data-a="free" data-v="${i}">Leave seat</button>`;if(hm&&!me)b+=w==='bot'?`<button class="ghost" data-a="oseat" data-s="${i}" data-v="open">Open it</button>`:`<button class="ghost" data-a="oseat" data-s="${i}" data-v="bot">${w==='open'?'Give to a bot':'Hand to a bot'}</button>`;return `<div class="srow"><div><b>${role(i)}</b><span class="mute">${esc(holder(i))}</span></div><div class="acts">${b}</div></div>`}).join('')}</div>${hm?'<p><button class="btn" data-a="start">Start the year</button></p><p class="mute">Open seats become bots when you start.</p>':'<p class="mute">The host starts the year.</p>'}`}
  if(ui.err)h+=`<p class="err">${esc(ui.err)}</p>`;
@@ -1127,7 +1149,7 @@ const boot=d=>{S=d&&d.S&&Array.isArray(d.S.seats)&&d.S.seats.length===8&&d.S.v==
  ui.caseOpen=$('#app').clientWidth>=900;ui.dtab='players';W.ok=initWorld();if(!W.ok)$('#no3d').hidden=false;render();tick();requestAnimationFrame(loop)};
 try{window.claude&&window.claude.hot&&window.claude.hot.snapshot&&window.claude.hot.snapshot(()=>({S:net.mode==='local'?S:null}))}catch(e){}
 if(window.claude&&window.claude.hot&&window.claude.hot.ready)window.claude.hot.ready(boot);else boot(window.claude&&window.claude.hot&&window.claude.hot.data||{});
-(async()=>{try{net.room=window.claude&&window.claude.use?await window.claude.use('room'):null}catch(e){net.room=null}if(S&&S.ph==='lobby'&&net.mode==='local')render()})();
+(async()=>{try{net.room=window.claude&&window.claude.use?await window.claude.use('room'):p2pRoom()}catch(e){net.room=null}if(S&&S.ph==='lobby'&&net.mode==='local')render()})();
 }
 </script>
 </body></html>
